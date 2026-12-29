@@ -1,0 +1,73 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MUN check-in</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:440px;margin:auto;padding:12px;background:#fff;color:#14213d}
+input,select,button{width:100%;box-sizing:border-box;font-size:17px;padding:10px;margin:4px 0}
+#result{border-radius:12px;padding:16px;text-align:center;font-size:22px;margin-top:10px;background:#eef1f6}
+#result img{width:160px;height:200px;object-fit:cover;display:block;margin:0 auto 8px}
+#result.ok{background:#c9f2d0}#result.dup{background:#ffe3a3}#result.bad{background:#ffc9c9}
+</style>
+<input id="url" placeholder="Apps Script web app URL">
+<input id="pin" type="password" placeholder="PIN">
+<select id="day"></select><select id="session"></select>
+<button id="start">Start scanning</button>
+<div id="reader"></div>
+<div id="result">Ready</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+for (let d = 1; d <= 7; d++) $('day').add(new Option('Day ' + d, d));
+function sessions() {
+  const s = $('day').value <= 5 ? ['Start','After break'] : ['Start','After break 1','After break 2'];
+  $('session').replaceChildren(...s.concat($('day').value <= 5 ? ['Food'] : ['Food 1','Food 2']).map(x => new Option(x)));
+}
+$('day').onchange = sessions; sessions();
+['url','pin'].forEach(k => {
+  try { $(k).value = localStorage.getItem(k) || ''; } catch (e) {}
+  $(k).onchange = () => { try { localStorage.setItem(k, $(k).value); } catch (e) {} };
+});
+let busy = false, last = '', lastAt = 0;
+function show(cls, text, photo) {
+  const box = $('result'); box.className = cls; box.textContent = '';
+  if (photo) { const i = new Image(); i.src = photo; box.append(i); }
+  box.append(text);
+}
+let scans = 0;
+async function loadPhoto(id, n) {
+  try {
+    const res = await fetch($('url').value.trim(), { method: 'POST', body: JSON.stringify(
+      { pin: $('pin').value, action: 'thumb', id }) });
+    const { photo } = await res.json();
+    if (photo && n === scans && !busy) { const i = new Image(); i.src = photo; $('result').prepend(i); }
+  } catch (e) {}
+}
+async function onScan(id) {
+  const key = id + $('day').value + $('session').value;
+  if (busy || (key === last && Date.now() - lastAt < 5000)) return;
+  busy = true; show('', 'Saving…');
+  try {
+    const res = await fetch($('url').value.trim(), { method: 'POST', body: JSON.stringify(
+      { pin: $('pin').value, id, day: $('day').value, session: $('session').value }) });
+    const r = await res.json();
+    if (r.error) show('bad', r.error);
+    else if ('comment' in r) {
+      show('', r.name + ': ' + (r.comment || 'No comments'), r.photo);
+      last = key; lastAt = Date.now();
+    }
+    else {
+      show(r.already ? 'dup' : 'ok', r.name + (r.already ? ': already marked at ' : ': marked at ') + r.time, r.photo);
+      loadPhoto(id, ++scans);
+      last = key; lastAt = Date.now();
+      if (navigator.vibrate) navigator.vibrate(r.already ? [100,80,100] : 150);
+    }
+  } catch (e) { show('bad', 'Not saved. Check the connection and URL, then scan again.'); }
+  busy = false;
+}
+$('start').onclick = async () => {
+  $('start').disabled = true;
+  try {
+    await new Html5Qrcode('reader').start({ facingMode: 'environment' }, { fps: 10, qrbox: 230 }, onScan);
+    $('start').hidden = true;
+  } catch (e) { $('start').disabled = false; show('bad', 'Camera blocked. Allow camera access and try again.'); }
+};
+</script>
